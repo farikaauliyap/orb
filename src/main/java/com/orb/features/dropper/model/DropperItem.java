@@ -31,7 +31,15 @@ public abstract class DropperItem {
     private final LocalDateTime addedAt;
 
     protected DropperItem(String fileName, Path storedPath, long fileSizeBytes) {
-        // todo: tambahkan validasi fileName, storedPath, dan fileSizeBytes (lempar IllegalArgumentException jika tidak valid).
+        if (fileName == null || fileName.isBlank()) {
+            throw new IllegalArgumentException("Nama file Dropper tidak boleh kosong.");
+        }
+        if (storedPath == null) {
+            throw new IllegalArgumentException("Lokasi penyimpanan file Dropper tidak boleh null.");
+        }
+        if (fileSizeBytes < 0) {
+            throw new IllegalArgumentException("Ukuran file Dropper tidak boleh negatif.");
+        }
         this.id = UUID.randomUUID().toString();
         this.fileName = fileName;
         this.storedPath = storedPath;

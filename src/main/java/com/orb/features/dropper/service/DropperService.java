@@ -12,6 +12,11 @@ import com.orb.features.dropper.model.GenericDropperItem;
 import com.orb.features.dropper.model.ImageDropperItem;
 
 import java.awt.Desktop;
+import java.awt.HeadlessException;
+import java.awt.Toolkit;
+import java.awt.datatransfer.DataFlavor;
+import java.awt.datatransfer.Transferable;
+import java.awt.datatransfer.UnsupportedFlavorException;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -19,6 +24,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
@@ -80,6 +86,9 @@ public class DropperService implements Clearable, Persistable {
     }
 
     public DropperService(Path storageFolder, int maxItems, long maxFileSizeBytes) {
+        if (storageFolder == null) {
+            throw new IllegalArgumentException("Folder penyimpanan Dropper tidak boleh null.");
+        }
         if (maxItems < 1) {
             throw new IllegalArgumentException("Kapasitas maksimal Dropper minimal 1 file.");
         }
@@ -92,8 +101,30 @@ public class DropperService implements Clearable, Persistable {
     }
 
     public DropperItem addFile(File sourceFile) throws OrbException {
-        // todo: validasi file, cek kapasitas & ukuran, salin ke storageFolder, buat DropperItem, lalu simpan ke list.
-        throw new UnsupportedOperationException("Belum diimplementasikan: DropperService.addFile()");
+        if (sourceFile == null || !sourceFile.exists() || !sourceFile.isFile()) {
+            throw new OrbException("File tidak valid atau bukan file biasa.");
+        }
+        if (items.size() >= maxItems) {
+            throw new DropperLimitExceededException(maxItems);
+        }
+        long fileSize = sourceFile.length();
+        if (fileSize > maxFileSizeBytes) {
+            throw new FileTooLargeException(sourceFile.getName(), fileSize, maxFileSizeBytes);
+        }
+
+        try {
+            Files.createDirectories(storageFolder);
+            Path targetPath = storageFolder.resolve(sourceFile.getName());
+            Files.copy(sourceFile.toPath(), targetPath, StandardCopyOption.REPLACE_EXISTING);
+            items.removeIf(existing -> existing.getStoredPath().equals(targetPath));
+
+            DropperItem newItem = createDropperItem(sourceFile.getName(), targetPath, fileSize);
+            items.add(newItem);
+            save();
+            return newItem;
+        } catch (IOException ex) {
+            throw new OrbException("Gagal menyimpan file '" + sourceFile.getName() + "' ke Dropper: " + ex.getMessage(), ex);
+        }
     }
 
     protected DropperItem createDropperItem(String fileName, Path storedPath, long sizeBytes) {
@@ -108,23 +139,60 @@ public class DropperService implements Clearable, Persistable {
     }
 
     public void openItem(String id) throws OrbException {
-        // todo: cari item via findById(id), lalu buka memakai Desktop.getDesktop().open(...).
-        throw new UnsupportedOperationException("Belum diimplementasikan: DropperService.openItem()");
+        DropperItem item = requireItem(id);
+        ensureStoredFileExists(item);
+        if (!Desktop.isDesktopSupported() || !Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
+            throw new OrbException("Sistem tidak mendukung pembukaan file secara langsung.");
+        }
+        try {
+            Desktop.getDesktop().open(item.getStoredPath().toFile());
+        } catch (IOException | SecurityException | IllegalArgumentException ex) {
+            throw new OrbException("Gagal membuka file '" + item.getFileName() + "': " + ex.getMessage(), ex);
+        }
     }
 
     public void copyItemToClipboard(String id) throws OrbException {
-        // todo: cari item via findById(id), lalu salin file ke system clipboard memakai DataFlavor.javaFileListFlavor.
-        throw new UnsupportedOperationException("Belum diimplementasikan: DropperService.copyItemToClipboard()");
+        DropperItem item = requireItem(id);
+        ensureStoredFileExists(item);
+        try {
+            Transferable transferable = new FileTransferable(List.of(item.getStoredPath().toFile()));
+            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(transferable, null);
+        } catch (IllegalStateException | HeadlessException ex) {
+            throw new OrbException("Gagal menyalin file '" + item.getFileName() + "' ke clipboard: " + ex.getMessage(), ex);
+        }
     }
 
     public void exportItem(String id, Path destinationFile) throws OrbException {
-        // todo: cari item via findById(id), lalu salin dari storedPath ke destinationFile.
-        throw new UnsupportedOperationException("Belum diimplementasikan: DropperService.exportItem()");
+        if (destinationFile == null) {
+            throw new OrbException("Lokasi tujuan ekspor tidak boleh null.");
+        }
+        DropperItem item = requireItem(id);
+        ensureStoredFileExists(item);
+        try {
+            Path parent = destinationFile.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            Files.copy(item.getStoredPath(), destinationFile, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException ex) {
+            throw new OrbException("Gagal mengekspor file '" + item.getFileName() + "': " + ex.getMessage(), ex);
+        }
     }
 
     public boolean removeItem(String id) throws OrbException {
-        // todo: cari item via findById(id), hapus file fisik di storageFolder, lalu hapus dari list items.
-        throw new UnsupportedOperationException("Belum diimplementasikan: DropperService.removeItem()");
+        Optional<DropperItem> target = findById(id);
+        if (target.isEmpty()) {
+            return false;
+        }
+        DropperItem item = target.get();
+        try {
+            Files.deleteIfExists(item.getStoredPath());
+            items.remove(item);
+            save();
+            return true;
+        } catch (IOException ex) {
+            throw new OrbException("Gagal menghapus file '" + item.getFileName() + "': " + ex.getMessage(), ex);
+        }
     }
 
     public List<DropperItem> getItems() {
@@ -137,7 +205,13 @@ public class DropperService implements Clearable, Persistable {
 
     @Override
     public void clearAll() {
-        // todo: hapus seluruh file fisik milik item di storageFolder, lalu kosongkan list items.
+        for (DropperItem item : items) {
+            try {
+                Files.deleteIfExists(item.getStoredPath());
+            } catch (IOException ex) {
+                System.err.println("[Dropper] Gagal menghapus file " + item.getStoredPath() + ": " + ex.getMessage());
+            }
+        }
         items.clear();
     }
 
@@ -153,7 +227,59 @@ public class DropperService implements Clearable, Persistable {
 
     @Override
     public void load() throws OrbException {
-        // todo: jika storageFolder ada, baca daftar file dengan Files.list(storageFolder) dan masukkan ke items.
+        items.clear();
+        if (!Files.exists(storageFolder) || !Files.isDirectory(storageFolder)) {
+            return;
+        }
+        try (Stream<Path> stream = Files.list(storageFolder)) {
+            List<Path> storedFiles = stream
+                    .filter(Files::isRegularFile)
+                    .sorted(Comparator.comparing(path -> path.getFileName().toString().toLowerCase()))
+                    .limit(maxItems)
+                    .toList();
+            for (Path file : storedFiles) {
+                items.add(createDropperItem(file.getFileName().toString(), file, Files.size(file)));
+            }
+        } catch (IOException ex) {
+            throw new OrbException("Gagal memuat file Dropper dari folder penyimpanan: " + ex.getMessage(), ex);
+        }
+    }
+
+    private DropperItem requireItem(String id) throws OrbException {
+        return findById(id)
+                .orElseThrow(() -> new OrbException("Item Dropper dengan id tersebut tidak ditemukan."));
+    }
+
+    private void ensureStoredFileExists(DropperItem item) throws OrbException {
+        if (Files.notExists(item.getStoredPath())) {
+            throw new OrbException("File '" + item.getFileName() + "' sudah tidak ditemukan di penyimpanan.");
+        }
+    }
+
+    private static final class FileTransferable implements Transferable {
+        private final List<File> files;
+
+        private FileTransferable(List<File> files) {
+            this.files = List.copyOf(files);
+        }
+
+        @Override
+        public DataFlavor[] getTransferDataFlavors() {
+            return new DataFlavor[] { DataFlavor.javaFileListFlavor };
+        }
+
+        @Override
+        public boolean isDataFlavorSupported(DataFlavor flavor) {
+            return DataFlavor.javaFileListFlavor.equals(flavor);
+        }
+
+        @Override
+        public Object getTransferData(DataFlavor flavor) throws UnsupportedFlavorException {
+            if (!isDataFlavorSupported(flavor)) {
+                throw new UnsupportedFlavorException(flavor);
+            }
+            return files;
+        }
     }
 
     protected Optional<DropperItem> findById(String id) {
