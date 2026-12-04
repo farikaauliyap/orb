@@ -32,13 +32,13 @@ public abstract class DropperItem {
 
     protected DropperItem(String fileName, Path storedPath, long fileSizeBytes) {
         if (fileName == null || fileName.isBlank()) {
-            throw new IllegalArgumentException("Nama file Dropper tidak boleh kosong.");
+            throw new IllegalArgumentException("Dropper file name cannot be null or blank.");
         }
         if (storedPath == null) {
-            throw new IllegalArgumentException("Lokasi penyimpanan file Dropper tidak boleh null.");
+            throw new IllegalArgumentException("Dropper file storage path cannot be null.");
         }
         if (fileSizeBytes < 0) {
-            throw new IllegalArgumentException("Ukuran file Dropper tidak boleh negatif.");
+            throw new IllegalArgumentException("Invalid dropper file size.");
         }
         this.id = UUID.randomUUID().toString();
         this.fileName = fileName;
